@@ -5,7 +5,6 @@ use crate::new_kerror;
 use crate::page;
 use crate::zone::{kfree_page, kmalloc_page, zone_type};
 use crate::{aligh_4k, aligl_4k};
-use crate::{M_UART, S_UART};
 use alloc::collections::btree_map::Entry;
 use alloc::vec::Vec;
 use get_set_macro::get_set;
@@ -196,14 +195,14 @@ pub fn ident_range_map(
 
     let range_pgcnt = (addr_end - addr_begin) / page::PAGE_SIZE;
 
-    // Mprintln!(
+    // Sprintln!(
     //     "Identical Map PADDR range: {:#x} -> {:#x}",
     //     addr_begin,
     //     addr_end
     // );
 
     for _ in 0..range_pgcnt {
-        mem_map(root, addr_begin, addr_begin, bits, 0);
+        mem_map(root, addr_begin, addr_begin, bits, 0)?;
         addr_begin += page::PAGE_SIZE;
     }
 
@@ -216,7 +215,7 @@ pub fn range_unmap(root: &mut PageTable, begin: usize, end: usize) -> Result<(),
 
     let range_pgcnt = (addr_end - addr_begin) / page::PAGE_SIZE;
 
-    // Mprintln!("Unmap addr range: {:#x} -> {:#x}", addr_begin, addr_end);
+    // Sprintln!("Unmap addr range: {:#x} -> {:#x}", addr_begin, addr_end);
 
     for _ in 0..range_pgcnt {
         mem_unmap(root, addr_begin, 0);

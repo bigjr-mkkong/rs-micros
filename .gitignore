@@ -1,4 +1,5 @@
 target/
+/tests/
 /debug
 *.lock
 *.swp

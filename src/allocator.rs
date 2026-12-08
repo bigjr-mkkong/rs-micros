@@ -1,5 +1,4 @@
 use crate::cust_hmalloc;
-use crate::{M_UART, S_UART};
 use core::alloc::{GlobalAlloc, Layout};
 /*
  * We are not going to make a fancy lock-free, high-throughput allocator

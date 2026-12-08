@@ -1,108 +1,63 @@
-use crate::alloc::boxed::Box;
-use crate::alloc::vec::Vec;
-use crate::cpu::{get_cpu_mode, Mode};
-use crate::ecall::{trapping, S2Mop};
-use crate::error::{KError, KErrorType};
-use crate::kthread::INVAL_KTHREADS_PID;
+use crate::cpu::which_cpu;
+use crate::ktask_manager::yield_now;
 use crate::kthread::{get_ktpid_lifeid, task_state};
 use crate::lock::spin_mutex;
-use crate::lock::{Critical_Area, M_lock, S_lock};
-use crate::new_kerror;
-use crate::task_struct;
-use crate::which_cpu;
-use crate::Mprintln;
 use crate::KTHREAD_POOL;
-use crate::{M_UART, S_UART};
+use alloc::vec::Vec;
 
-// (pid, lifeid)
+struct SemaphoreState {
+    count: i32,
+    waiters: Vec<(usize, usize)>,
+}
+
 pub struct kt_semaphore {
-    cnt: spin_mutex<i32, S_lock>,
-    wait_q: spin_mutex<Vec<(usize, usize)>, Critical_Area>,
+    inner: spin_mutex<SemaphoreState>,
 }
 
 impl kt_semaphore {
-    pub const fn new(new_cnt: i32) -> Self {
-        assert!(new_cnt >= 0, "Semaphore must be non-negative!");
+    pub const fn new(count: i32) -> Self {
+        assert!(count >= 0, "Semaphore must be non-negative!");
         Self {
-            cnt: spin_mutex::new(new_cnt),
-            wait_q: spin_mutex::new(Vec::new()),
+            inner: spin_mutex::new(SemaphoreState {
+                count,
+                waiters: Vec::new(),
+            }),
         }
     }
 
-    pub fn wait(&mut self) {
-        let cpuid = which_cpu();
-        let (pid, lifeid) = get_ktpid_lifeid(cpuid).unwrap_or((INVAL_KTHREADS_PID, 0));
-        assert_ne!(pid, INVAL_KTHREADS_PID);
-        assert_ne!(lifeid, 0);
-
-        let mut cnt = self.cnt.lock();
-        *cnt -= 1;
-        if *cnt < 0 {
-            // Publish the blocked state while holding cnt. A signaler cannot
-            // pass us until both the state and wait-queue entry are visible.
-            // Marking the task blocked later in the BLOCK ecall allowed a
-            // signal to wake it first and then have BLOCK overwrite Ready.
-            unsafe {
+    pub fn wait(&self) {
+        let hart = which_cpu();
+        let identity = get_ktpid_lifeid(hart)
+            .unwrap_or_else(|error| panic!("semaphore wait outside a task: {error}"));
+        let blocked = {
+            let mut state = self.inner.lock();
+            state.count -= 1;
+            if state.count < 0 {
+                // Publish the queue entry and blocked state before a signaler can wake us.
+                state.waiters.push(identity);
                 KTHREAD_POOL
-                    .set_current_state(cpuid, task_state::Block)
-                    .unwrap_or_else(|_| panic!("failed to block semaphore waiter"));
-            }
-
-            let mut wait_q = self.wait_q.lock();
-            wait_q.push((pid, lifeid));
-            drop(cnt);
-            drop(wait_q);
-            trapping(S2Mop::BLOCK, None);
-        } else {
-            drop(cnt);
-        }
-    }
-
-    fn take_waiter(&mut self) -> Option<(usize, usize)> {
-        let mut cnt = self.cnt.lock();
-        *cnt += 1;
-
-        if *cnt <= 0 {
-            drop(cnt);
-
-            let mut wait_q = self.wait_q.lock();
-            wait_q.pop()
-        } else {
-            drop(cnt);
-            None
-        }
-    }
-
-    pub fn signal(&mut self, hart: Option<usize>) {
-        let cpuid = hart.unwrap_or(INVAL_KTHREADS_PID);
-        assert_ne!(cpuid, INVAL_KTHREADS_PID);
-
-        if let Some((wake_pid, lifeid)) = self.take_waiter() {
-            let current_mode = get_cpu_mode(cpuid);
-            if matches!(current_mode, Mode::Machine | Mode::Machine_IRH) {
-                unsafe {
-                    KTHREAD_POOL
-                        .set_state_by_pid(wake_pid, lifeid, task_state::Ready)
-                        .unwrap_or_else(|_| panic!("failed to wake semaphore waiter"));
-                }
+                    .lock()
+                    .set_current_state(hart, task_state::Block)
+                    .unwrap_or_else(|error| panic!("failed to block task: {error}"));
+                true
             } else {
-                trapping(S2Mop::UNBLOCK, Some(&[wake_pid, lifeid, 0, 0, 0]));
+                false
             }
+        };
+        if blocked {
+            yield_now();
         }
     }
 
-    /// Wake a waiter while already executing inside a trap handler.
-    ///
-    /// Calling `signal()` from `s_trap` would issue a nested S-mode ecall and
-    /// overwrite the interrupted task's trap frame.  The handler already has
-    /// kernel control, so it can publish the Ready state directly.
-    pub fn signal_from_trap(&mut self) {
-        if let Some((wake_pid, lifeid)) = self.take_waiter() {
-            unsafe {
-                KTHREAD_POOL
-                    .set_state_by_pid(wake_pid, lifeid, task_state::Ready)
-                    .unwrap_or_else(|_| panic!("failed to wake semaphore waiter from trap"));
-            }
+    pub fn signal(&self) {
+        let mut state = self.inner.lock();
+        state.count += 1;
+        if state.count <= 0 {
+            let (pid, life_id) = state.waiters.pop().expect("missing semaphore waiter");
+            KTHREAD_POOL
+                .lock()
+                .set_state_by_pid(pid, life_id, task_state::Ready)
+                .unwrap_or_else(|error| panic!("failed to wake task: {error}"));
         }
     }
 }

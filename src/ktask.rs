@@ -1,5 +1,5 @@
 use crate::cpu::{busy_delay, which_cpu};
-use crate::ecall::{trapping, S2Mop};
+use crate::ktask_manager::yield_now;
 use crate::sem_uart;
 use crate::IRQ_BUFFER;
 use crate::{Sprintln, S_UART};
@@ -8,7 +8,7 @@ use crate::{Sprintln, S_UART};
 pub extern "C" fn ktask_idle() {
     loop {
         busy_delay(1);
-        let _ = trapping(S2Mop::YIELD, None);
+        let _ = yield_now();
     }
 }
 
@@ -56,14 +56,6 @@ pub extern "C" fn ktask_extint() {
                 }
             }
         }
-    }
-    trapping(S2Mop::EXIT, None);
-}
-
-#[no_mangle]
-pub extern "C" fn ktask_fallback() {
-    loop {
-        trapping(S2Mop::YIELD, None);
     }
 }
 

@@ -1,216 +1,150 @@
 .option norvc
 .section .text
 .global s_trap_vector
-.global m_trap_vector
 s_trap_vector:
-# sscratch keep the current-running task's trap frame, it lies in kmem space
-# and is safe to access through physical memory
-    csrrw   s1, sscratch, s1
-
-    # Preserve t0 before using it to capture the interrupted address space.
-    # The old vector disabled translation before recording satp, so a later
-    # context switch could not reliably restore the interrupted task.
-    sd      x5,  5   * 8(s1)
-    csrr    t0, satp
-    sd      t0, 64   * 8(s1)
-
-    # disable memory translation
-    csrw    satp, x0 
-    sfence.vma
-
-# Save GP regs
-    sd      x0,  0   * 8(s1)
-    sd      x1,  1   * 8(s1)
-    sd      x2,  2   * 8(s1)
-    sd      x3,  3   * 8(s1)
-    sd      x4,  4   * 8(s1)
-    sd      x6,  6   * 8(s1)
-    sd      x7,  7   * 8(s1)
-    sd      x8,  8   * 8(s1)
-    sd      x10, 10  * 8(s1)
-    sd      x11, 11  * 8(s1)
-    sd      x12, 12  * 8(s1)
-    sd      x13, 13  * 8(s1)
-    sd      x14, 14  * 8(s1)
-    sd      x15, 15  * 8(s1)
-    sd      x16, 16  * 8(s1)
-    sd      x17, 17  * 8(s1)
-    sd      x18, 18  * 8(s1)
-    sd      x19, 19  * 8(s1)
-    sd      x20, 20  * 8(s1)
-    sd      x21, 21  * 8(s1)
-    sd      x22, 22  * 8(s1)
-    sd      x23, 23  * 8(s1)
-    sd      x24, 24  * 8(s1)
-    sd      x25, 25  * 8(s1)
-    sd      x26, 26  * 8(s1)
-    sd      x27, 27  * 8(s1)
-    sd      x28, 28  * 8(s1)
-    sd      x29, 29  * 8(s1)
-    sd      x30, 30  * 8(s1)
-    sd      x31, 31  * 8(s1)
-
-# switch back original s1(x9) value
-    csrr    s2, sscratch
-    sd      s2, 9 * 8(s1)
-
-    csrrw   s1, sscratch, s1
-    call    which_cpu
-    csrrw   s1, sscratch, s1
-
-    move    a3, a0
-
-    csrr    a0, sepc
-    csrr    a1, stval
-    csrr    a2, scause
-    csrr    a4, sstatus
-    move    a5, s1
-
-    ld      sp, 65 * 8(s1)
-
-    csrrw   s1, sscratch, s1
-    call    s_trap
-    csrrw   s1, sscratch, s1
-
-    csrw    sepc, a0
-
-# Load back task's satp value
-    ld      x1,  64  * 8(s1)
-    csrw    satp, x1
-
-# Load GP regs
-    ld      x0,  0   * 8(s1)
-    ld      x1,  1   * 8(s1)
-    ld      x2,  2   * 8(s1)
-    ld      x3,  3   * 8(s1)
-    ld      x4,  4   * 8(s1)
-    ld      x5,  5   * 8(s1)
-    ld      x6,  6   * 8(s1)
-    ld      x7,  7   * 8(s1)
-    ld      x8,  8   * 8(s1)
-    ld      x10, 10  * 8(s1)
-    ld      x11, 11  * 8(s1)
-    ld      x12, 12  * 8(s1)
-    ld      x13, 13  * 8(s1)
-    ld      x14, 14  * 8(s1)
-    ld      x15, 15  * 8(s1)
-    ld      x16, 16  * 8(s1)
-    ld      x17, 17  * 8(s1)
-    ld      x18, 18  * 8(s1)
-    ld      x19, 19  * 8(s1)
-    ld      x20, 20  * 8(s1)
-    ld      x21, 21  * 8(s1)
-    ld      x22, 22  * 8(s1)
-    ld      x23, 23  * 8(s1)
-    ld      x24, 24  * 8(s1)
-    ld      x25, 25  * 8(s1)
-    ld      x26, 26  * 8(s1)
-    ld      x27, 27  * 8(s1)
-    ld      x28, 28  * 8(s1)
-    ld      x29, 29  * 8(s1)
-    ld      x30, 30  * 8(s1)
-    ld      x31, 31  * 8(s1)
-
-    csrrw   s1, sscratch, s1
-
-# refresh satp
-    sfence.vma
+    csrrw s1, sscratch, s1
+    beqz s1, paniker
+    sd x1, 8(s1)
+    sd x2, 16(s1)
+    sd x3, 24(s1)
+    sd x4, 32(s1)
+    sd x5, 40(s1)
+    sd x6, 48(s1)
+    sd x7, 56(s1)
+    sd x8, 64(s1)
+    sd x10, 80(s1)
+    sd x11, 88(s1)
+    sd x12, 96(s1)
+    sd x13, 104(s1)
+    sd x14, 112(s1)
+    sd x15, 120(s1)
+    sd x16, 128(s1)
+    sd x17, 136(s1)
+    sd x18, 144(s1)
+    sd x19, 152(s1)
+    sd x20, 160(s1)
+    sd x21, 168(s1)
+    sd x22, 176(s1)
+    sd x23, 184(s1)
+    sd x24, 192(s1)
+    sd x25, 200(s1)
+    sd x26, 208(s1)
+    sd x27, 216(s1)
+    sd x28, 224(s1)
+    sd x29, 232(s1)
+    sd x30, 240(s1)
+    sd x31, 248(s1)
+    csrr t0, sscratch
+    sd t0, 72(s1)
+    csrw sscratch, s1
+    csrr t0, satp
+    sd t0, 512(s1)
+    frcsr t0
+    sd t0, 536(s1)
+    fsd f0, 256(s1)
+    fsd f1, 264(s1)
+    fsd f2, 272(s1)
+    fsd f3, 280(s1)
+    fsd f4, 288(s1)
+    fsd f5, 296(s1)
+    fsd f6, 304(s1)
+    fsd f7, 312(s1)
+    fsd f8, 320(s1)
+    fsd f9, 328(s1)
+    fsd f10, 336(s1)
+    fsd f11, 344(s1)
+    fsd f12, 352(s1)
+    fsd f13, 360(s1)
+    fsd f14, 368(s1)
+    fsd f15, 376(s1)
+    fsd f16, 384(s1)
+    fsd f17, 392(s1)
+    fsd f18, 400(s1)
+    fsd f19, 408(s1)
+    fsd f20, 416(s1)
+    fsd f21, 424(s1)
+    fsd f22, 432(s1)
+    fsd f23, 440(s1)
+    fsd f24, 448(s1)
+    fsd f25, 456(s1)
+    fsd f26, 464(s1)
+    fsd f27, 472(s1)
+    fsd f28, 480(s1)
+    fsd f29, 488(s1)
+    fsd f30, 496(s1)
+    fsd f31, 504(s1)
+    csrr a0, sepc
+    csrr a1, stval
+    csrr a2, scause
+    mv a3, tp
+    csrr a4, sstatus
+    mv a5, s1
+    ld sp, 520(s1)
+    call s_trap
+    csrw sepc, a0
+    fld f0, 256(s1)
+    fld f1, 264(s1)
+    fld f2, 272(s1)
+    fld f3, 280(s1)
+    fld f4, 288(s1)
+    fld f5, 296(s1)
+    fld f6, 304(s1)
+    fld f7, 312(s1)
+    fld f8, 320(s1)
+    fld f9, 328(s1)
+    fld f10, 336(s1)
+    fld f11, 344(s1)
+    fld f12, 352(s1)
+    fld f13, 360(s1)
+    fld f14, 368(s1)
+    fld f15, 376(s1)
+    fld f16, 384(s1)
+    fld f17, 392(s1)
+    fld f18, 400(s1)
+    fld f19, 408(s1)
+    fld f20, 416(s1)
+    fld f21, 424(s1)
+    fld f22, 432(s1)
+    fld f23, 440(s1)
+    fld f24, 448(s1)
+    fld f25, 456(s1)
+    fld f26, 464(s1)
+    fld f27, 472(s1)
+    fld f28, 480(s1)
+    fld f29, 488(s1)
+    fld f30, 496(s1)
+    fld f31, 504(s1)
+    ld t0, 536(s1)
+    fscsr t0
+    ld x1, 8(s1)
+    ld x2, 16(s1)
+    ld x3, 24(s1)
+    ld x4, 32(s1)
+    ld x5, 40(s1)
+    ld x6, 48(s1)
+    ld x7, 56(s1)
+    ld x8, 64(s1)
+    ld x10, 80(s1)
+    ld x11, 88(s1)
+    ld x12, 96(s1)
+    ld x13, 104(s1)
+    ld x14, 112(s1)
+    ld x15, 120(s1)
+    ld x16, 128(s1)
+    ld x17, 136(s1)
+    ld x18, 144(s1)
+    ld x19, 152(s1)
+    ld x20, 160(s1)
+    ld x21, 168(s1)
+    ld x22, 176(s1)
+    ld x23, 184(s1)
+    ld x24, 192(s1)
+    ld x25, 200(s1)
+    ld x26, 208(s1)
+    ld x27, 216(s1)
+    ld x28, 224(s1)
+    ld x29, 232(s1)
+    ld x30, 240(s1)
+    ld x31, 248(s1)
+    ld s1, 72(s1)
     sret
-
-
-m_trap_vector:
-# KERNEL_TRAP_FRAME addr is inside mscratch
-    csrrw   s1, mscratch, s1
-    beqz    s1, paniker
-
-    # Save t0 before borrowing it to snapshot satp.  task_struct::save()
-    # copies this kernel frame, including satp, into the outgoing task.
-    sd      x5,  5   * 8(s1)
-    csrr    t0, satp
-    sd      t0, 64   * 8(s1)
-
-# Save GP regs
-    sd      x0,  0   * 8(s1)
-    sd      x1,  1   * 8(s1)
-    sd      x2,  2   * 8(s1)
-    sd      x3,  3   * 8(s1)
-    sd      x4,  4   * 8(s1)
-    sd      x6,  6   * 8(s1)
-    sd      x7,  7   * 8(s1)
-    sd      x8,  8   * 8(s1)
-    sd      x10, 10  * 8(s1)
-    sd      x11, 11  * 8(s1)
-    sd      x12, 12  * 8(s1)
-    sd      x13, 13  * 8(s1)
-    sd      x14, 14  * 8(s1)
-    sd      x15, 15  * 8(s1)
-    sd      x16, 16  * 8(s1)
-    sd      x17, 17  * 8(s1)
-    sd      x18, 18  * 8(s1)
-    sd      x19, 19  * 8(s1)
-    sd      x20, 20  * 8(s1)
-    sd      x21, 21  * 8(s1)
-    sd      x22, 22  * 8(s1)
-    sd      x23, 23  * 8(s1)
-    sd      x24, 24  * 8(s1)
-    sd      x25, 25  * 8(s1)
-    sd      x26, 26  * 8(s1)
-    sd      x27, 27  * 8(s1)
-    sd      x28, 28  * 8(s1)
-    sd      x29, 29  * 8(s1)
-    sd      x30, 30  * 8(s1)
-    sd      x31, 31  * 8(s1)
-
-# switch back original s1(x9) value
-    csrr    s2, mscratch
-    sd      s2, 9 * 8(s1)
-
-    csrr    a0, mepc
-    csrr    a1, mtval
-    csrr    a2, mcause
-    csrr    a3, mhartid
-    csrr    a4, mstatus
-    move    a5, s1
-
-    ld      sp, 65 * 8(s1)
-    call    m_trap
-
-    csrw    mepc, a0
-
-# Ignore zero register
-# Load GP regs
-    ld      x0,  0   * 8(s1)
-    ld      x1,  1   * 8(s1)
-    ld      x2,  2   * 8(s1)
-    ld      x3,  3   * 8(s1)
-    ld      x4,  4   * 8(s1)
-    ld      x5,  5   * 8(s1)
-    ld      x6,  6   * 8(s1)
-    ld      x7,  7   * 8(s1)
-    ld      x8,  8   * 8(s1)
-    ld      x10, 10  * 8(s1)
-    ld      x11, 11  * 8(s1)
-    ld      x12, 12  * 8(s1)
-    ld      x13, 13  * 8(s1)
-    ld      x14, 14  * 8(s1)
-    ld      x15, 15  * 8(s1)
-    ld      x16, 16  * 8(s1)
-    ld      x17, 17  * 8(s1)
-    ld      x18, 18  * 8(s1)
-    ld      x19, 19  * 8(s1)
-    ld      x20, 20  * 8(s1)
-    ld      x21, 21  * 8(s1)
-    ld      x22, 22  * 8(s1)
-    ld      x23, 23  * 8(s1)
-    ld      x24, 24  * 8(s1)
-    ld      x25, 25  * 8(s1)
-    ld      x26, 26  * 8(s1)
-    ld      x27, 27  * 8(s1)
-    ld      x28, 28  * 8(s1)
-    ld      x29, 29  * 8(s1)
-    ld      x30, 30  * 8(s1)
-    ld      x31, 31  * 8(s1)
-
-    csrrw   s1, mscratch, s1
-
-    mret

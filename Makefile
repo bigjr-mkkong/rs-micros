@@ -59,7 +59,7 @@ run: all dump
 		-m $(MEM)\
 		-nographic\
 		-serial $(SERIAL)\
-		-bios none\
+		-bios default\
 		-kernel $(OUT)\
 
 debug: all dump
@@ -70,7 +70,7 @@ debug: all dump
 		-m $(MEM)\
 		-nographic\
 		-serial $(SERIAL)\
-		-bios none\
+		-bios default\
 		-kernel $(OUT)\
 		-s -S
 
@@ -82,7 +82,7 @@ record: all dump
 		-m $(MEM)\
 		-nographic\
 		-serial $(SERIAL)\
-		-bios none\
+		-bios default\
 		-kernel $(OUT)\
 		-icount shift=auto,rr=record,rrfile=replay.bin
 
@@ -94,7 +94,7 @@ replay: all dump
 		-m $(MEM)\
 		-nographic\
 		-serial $(SERIAL)\
-		-bios none\
+		-bios default\
 		-kernel $(OUT)\
 		-icount shift=auto,rr=replay,rrfile=replay.bin \
 		-s -S

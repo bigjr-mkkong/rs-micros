@@ -1,61 +1,18 @@
-use crate::_stack_start;
-use crate::KERNEL_TRAP_FRAME;
 use core::arch::asm;
-use core::ops::BitAnd;
-use core::ops::BitOr;
 use core::ptr::null_mut;
-use riscv::register::{mstatus, sie, sstatus};
+use riscv::register::sstatus;
 
 pub const MAX_HARTS: usize = 4;
 
-#[derive(Clone, Copy, PartialEq)]
-#[repr(u8)]
-pub enum Mode {
-    Machine,
-    Machine_IRH,
-    Supervisor,
-    User,
-}
-
-pub fn set_cpu_mode(new_mode: Mode, hartid: usize) {
-    unsafe {
-        KERNEL_TRAP_FRAME[hartid].cur_mode = new_mode;
-    }
-}
-
-pub fn get_cpu_mode(hartid: usize) -> Mode {
-    unsafe { KERNEL_TRAP_FRAME[hartid].cur_mode }
-}
-
-impl From<mstatus::MPP> for Mode {
-    fn from(mpp: mstatus::MPP) -> Self {
-        match mpp {
-            mstatus::MPP::User => Mode::User,
-            mstatus::MPP::Supervisor => Mode::Supervisor,
-            mstatus::MPP::Machine => Mode::Machine,
-        }
-    }
-}
-
-impl From<sstatus::SPP> for Mode {
-    fn from(mpp: sstatus::SPP) -> Self {
-        match mpp {
-            sstatus::SPP::User => Mode::User,
-            sstatus::SPP::Supervisor => Mode::Supervisor,
-        }
-    }
-}
-
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TrapFrame {
     pub regs: [usize; 32],
     pub fregs: [usize; 32],
     pub satp: usize,
     pub trap_stack: *mut u8,
-    pub hartid: usize,
-    pub cur_mode: Mode,
     pub cpuid: usize,
-    pub mie_buf: usize,
+    pub fcsr: usize,
 }
 
 impl TrapFrame {
@@ -65,10 +22,8 @@ impl TrapFrame {
             fregs: [0; 32],
             satp: 0,
             trap_stack: null_mut(),
-            hartid: 0,
-            cur_mode: Mode::Machine,
             cpuid: 0,
-            mie_buf: 0,
+            fcsr: 0,
         }
     }
 
@@ -122,165 +77,29 @@ pub fn flush_tlb() {
     }
 }
 
-pub fn mepc_read() -> usize {
-    let mepc_val: usize;
-    unsafe {
-        asm!("csrr {0}, mepc", out(reg) mepc_val);
-    }
-
-    mepc_val
-}
-
-pub fn mepc_write(mepc_new_val: usize) {
-    unsafe {
-        asm!("csrw mepc, {0}", in(reg) mepc_new_val);
-    }
-}
-
-pub fn mstatus_read() -> usize {
-    let mstatus_val: usize;
-    unsafe {
-        asm!("csrr {0}, mstatus", out(reg) mstatus_val);
-    }
-
-    mstatus_val
-}
-
-pub fn mstatus_write(mstatus_new_val: usize) {
-    unsafe {
-        asm!("csrw mstatus, {0}", in(reg) mstatus_new_val);
-    }
-}
-
-/*
- * mtvec is actually easier to handle in asm instead of rust
- */
-pub fn mtvec_read() -> usize {
-    let mtvec_val: usize;
-    unsafe {
-        asm!("csrr {0}, mtvec", out(reg) mtvec_val);
-    }
-
-    return mtvec_val;
-}
-
-pub fn mtvec_write(mtvec_new_val: usize) {
-    unsafe {
-        asm!("csrw mtvec, {0}", in(reg) mtvec_new_val);
-    }
-}
-
-pub fn mie_read() -> usize {
-    let mie_val: usize;
-    unsafe {
-        asm!("csrr {0}, mie", out(reg) mie_val);
-    }
-
-    mie_val
-}
-
-pub fn mie_write(mie_new_val: usize) {
-    unsafe {
-        asm!("csrw mie, {0}", in(reg) mie_new_val);
-    }
-}
-
-pub fn sie_read() -> usize {
-    let sie_val: usize;
-    unsafe {
-        asm!("csrr {0}, sie", out(reg) sie_val);
-    }
-
-    sie_val
-}
-
-pub fn sie_write(sie_new_val: usize) {
-    unsafe {
-        asm!("csrw sie, {0}", in(reg) sie_new_val);
-    }
-}
-
-pub fn mscratch_read() -> usize {
-    let mscratch_val: usize;
-    unsafe {
-        asm!("csrr {0}, mscratch", out(reg) mscratch_val);
-    }
-
-    mscratch_val
-}
-
-pub fn mscratch_write(mscratch_new_val: usize) {
-    unsafe {
-        asm!("csrw mscratch, {0}", in(reg) mscratch_new_val);
-    }
-}
-
-pub fn sscratch_read() -> usize {
-    let sscratch_val: usize;
-    unsafe {
-        asm!("csrr {0}, sscratch", out(reg) sscratch_val);
-    }
-
-    sscratch_val
-}
-
-pub fn sscratch_write(sscratch_new_val: usize) {
-    unsafe {
-        asm!("csrw sscratch, {0}", in(reg) sscratch_new_val);
-    }
-}
-
-pub fn mhartid_read() -> usize {
-    let mhartid_val: usize;
-    unsafe {
-        asm!("csrr {0}, mhartid", out(reg) mhartid_val);
-    }
-
-    mhartid_val
-}
-
 #[no_mangle]
 pub extern "C" fn which_cpu() -> usize {
+    let hart: usize;
     unsafe {
-        let TrapPt = sscratch_read() as *const TrapFrame;
-        TrapPt.read_volatile().cpuid
+        asm!("mv {0}, tp", out(reg) hart, options(nomem, nostack));
     }
+    hart
 }
 
-pub fn S_cli() -> usize {
-    let mut prev_sie: usize;
+pub fn disable_interrupts() -> bool {
+    let enabled = sstatus::read().sie();
     unsafe {
-        // sstatus::clear_sie();
-        prev_sie = sie_read();
-        sie_write(0);
+        sstatus::clear_sie();
     }
-    prev_sie
+    enabled
 }
 
-pub fn S_sti(prev_sie: usize) {
+pub fn restore_interrupts(enabled: bool) {
     unsafe {
-        sie_write(prev_sie);
-        // sstatus::set_sie();
-    }
-}
-
-pub fn M_cli() -> usize {
-    let mut prev_mie: usize;
-    unsafe {
-        prev_mie = mie_read();
-        mie_write(0);
-    }
-    prev_mie
-}
-
-/*
- * M_sti will only write to mie if current mie is 0
- */
-pub fn M_sti(prev_mie: usize) {
-    unsafe {
-        let mie_now = mie_read();
-        if mie_now == 0 {
-            mie_write(prev_mie);
+        if enabled {
+            sstatus::set_sie();
+        } else {
+            sstatus::clear_sie();
         }
     }
 }

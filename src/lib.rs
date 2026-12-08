@@ -32,30 +32,26 @@ extern "C" {
     static _virtio_start: u8;
     static _virtio_end: u8;
 
-    static mut cpu_early_block: u64;
+    fn secondary_start();
 }
 
 use core::arch::asm;
 use core::mem::size_of;
 use core::ptr;
 use kmem::init;
-use riscv::register::{mstatus, sie, sstatus};
+
 use spin::Mutex;
 
 use crate::ktask::ktask_idle;
 use crate::lock::spin_mutex;
-use crate::lock::{Critical_Area, M_lock, S_lock};
 use alloc::vec::Vec;
-use clint::clint_controller;
-use cpu::{get_cpu_mode, which_cpu, SATP_mode, TrapFrame};
-use ecall::{ecall_args, S2Mop};
+use cpu::{which_cpu, SATP_mode, TrapFrame};
 use error::{KError, KErrorType};
 use fdt_parser::Fdt;
 use irq::{int_request, soft_irq_buf};
 use ksemaphore::kt_semaphore;
 use ktask::ktask_extint;
 use kthread::{task_flag, task_pool, task_struct};
-use nobsp_kfunc::kinit as nobsp_kinit;
 use nobsp_kfunc::kmain as nobsp_kmain;
 use plic::{extint_name, extint_src, plic_controller, plic_ctx};
 use ringbuffer::AllocRingBuffer;
@@ -64,11 +60,21 @@ use zone::{kfree_page, kmalloc_page, zone_type};
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    Mprint!("System Aborting...");
+    use core::fmt::Write;
+    cpu::disable_interrupts();
+    // A panic may occur while the console lock is held.
+    let mut console = uart::Uart::new(0x1000_0000);
+    let _ = write!(console, "System Aborting...");
     if let Some(p) = info.location() {
-        Mprintln!("line {}, file {}: {}", p.line(), p.file(), info.message());
+        let _ = write!(
+            console,
+            "line {}, file {}: {}\r\n",
+            p.line(),
+            p.file(),
+            info.message()
+        );
     } else {
-        Mprintln!("PanicInfo not available yet");
+        let _ = write!(console, "PanicInfo not available yet\r\n");
     }
 
     abort();
@@ -83,83 +89,41 @@ extern "C" fn abort() -> ! {
     }
 }
 
-#[no_mangle]
-extern "C" fn eh_func_kinit() -> usize {
-    let cpuid = cpu::mhartid_read();
+unsafe fn init_hart(hart: usize) {
+    assert!(hart < cpu::MAX_HARTS, "unsupported hart {hart}");
+    KERNEL_TRAP_FRAME[hart].cpuid = hart;
+    riscv::register::sscratch::write(ptr::addr_of_mut!(KERNEL_TRAP_FRAME[hart]) as usize);
+}
 
+#[no_mangle]
+extern "C" fn eh_func_kinit(hart: usize, fdt: usize) -> ! {
     unsafe {
-        cpu::mscratch_write((&mut KERNEL_TRAP_FRAME[cpuid] as *mut TrapFrame) as usize);
-        cpu::sscratch_write(cpu::mscratch_read());
+        init_hart(hart);
+        fdt_base = fdt;
     }
-
-    cpu::set_cpu_mode(cpu::Mode::Machine, cpuid);
-
-    match kinit() /* m-mode */ {
-        Err(er_code) => {
-            Mprintln!("{}", er_code);
-            Mprintln!("kinit() Failed on CPU#{}, System halting now...", cpuid);
-            abort()
-        }
-        Ok(v) => {
-            Mprintln!("End eh_func_kinit");
-            v
-        },
-
-    }
-}
-
-#[no_mangle]
-extern "C" fn eh_func_kmain(cpuid: usize) {
-    cpu::set_cpu_mode(cpu::Mode::Supervisor, cpuid);
-
-    let main_return = kmain(cpuid);
-
-    if let Err(er_code) = main_return {
-        Mprintln!("{}", er_code);
-        Mprintln!("kmain() Failed, System halting now...");
-
-        abort();
-    }
-}
-
-#[no_mangle]
-extern "C" fn eh_func_kinit_nobsp() -> usize {
-    let cpuid = cpu::mhartid_read();
-
+    sbi::check_extensions();
+    kinit().unwrap_or_else(|error| panic!("kernel init failed: {error}"));
     unsafe {
-        cpu::mscratch_write((&mut KERNEL_TRAP_FRAME[cpuid] as *mut TrapFrame) as usize);
-        cpu::sscratch_write(cpu::mscratch_read());
-        KERNEL_TRAP_FRAME[cpuid].cpuid = cpuid;
-    }
-
-    cpu::set_cpu_mode(cpu::Mode::Machine, cpuid);
-
-    let init_return = nobsp_kinit();
-
-    match init_return {
-        Err(er_code) => {
-            Mprintln!("{}", er_code);
-            Mprintln!(
-                "nobsp_kinit() Failed at CPU#{}, System halting now...",
-                cpuid
-            );
-            abort()
+        asm!("fence rw, rw");
+        for secondary in 0..cpu::MAX_HARTS {
+            if secondary != hart {
+                sbi::start_hart(secondary, secondary_start as usize, fdt);
+            }
         }
-        Ok(v) => v,
     }
+    kmain(hart).unwrap_or_else(|error| panic!("kernel main failed: {error}"));
+    abort()
 }
 
 #[no_mangle]
-pub extern "C" fn eh_func_nobsp_kmain() {
-    let main_return = nobsp_kmain();
-
-    cpu::set_cpu_mode(cpu::Mode::Supervisor, which_cpu());
-
-    if let Err(er_code) = main_return {
-        Mprintln!("{}", er_code);
-        Mprintln!("kmain() Failed, System halting now...");
-        abort()
+extern "C" fn eh_func_secondary(hart: usize, _opaque: usize) -> ! {
+    unsafe {
+        init_hart(hart);
+        cpu::satp_write(SATP_mode::Sv39, 0, kmem::get_page_table() as usize);
+        cpu::flush_tlb();
     }
+    nobsp_kmain().unwrap_or_else(|error| panic!("secondary main failed: {error}"));
+    abort()
 }
 
 //   ____ _     ___  ____    _    _      __     ___    ____  ____
@@ -167,47 +131,35 @@ pub extern "C" fn eh_func_nobsp_kmain() {
 // | |  _| |  | | | |  _ \ / _ \ | |      \ \ / / _ \ | |_) \___ \
 // | |_| | |__| |_| | |_) / ___ \| |___    \ V / ___ \|  _ < ___) |
 //  \____|_____\___/|____/_/   \_\_____|    \_/_/   \_\_| \_\____/
-pub const ZONE_DEFVAL: spin_mutex<zone::mem_zone, S_lock> =
-    spin_mutex::<zone::mem_zone, S_lock>::new(zone::mem_zone::new());
+pub const ZONE_DEFVAL: spin_mutex<zone::mem_zone> = spin_mutex::new(zone::mem_zone::new());
 
-pub static SYS_ZONES: [spin_mutex<zone::mem_zone, S_lock>; 3] =
-    [ZONE_DEFVAL; zone_type::type_cnt()];
+pub static SYS_ZONES: [spin_mutex<zone::mem_zone>; 3] = [ZONE_DEFVAL; zone_type::type_cnt()];
 
-pub static M_UART: spin_mutex<uart::Uart, M_lock> =
-    spin_mutex::<uart::Uart, M_lock>::new(uart::Uart::new(0x1000_0000));
+pub static S_UART: spin_mutex<uart::Uart> = spin_mutex::new(uart::Uart::new(0x1000_0000));
 
-pub static S_UART: spin_mutex<uart::Uart, S_lock> =
-    spin_mutex::<uart::Uart, S_lock>::new(uart::Uart::new(0x1000_0000));
-
-pub static mut KERNEL_TRAP_FRAME: [TrapFrame; 8] = [TrapFrame::new(); 8];
+pub static mut KERNEL_TRAP_FRAME: [TrapFrame; cpu::MAX_HARTS] = [TrapFrame::new(); cpu::MAX_HARTS];
 pub static mut PLIC: plic_controller = plic_controller::new(plic::PLIC_BASE);
-pub static mut CLINT: clint_controller = clint_controller::new(clint::CLINT_BASE);
-pub static mut SECALL_FRAME: [ecall_args; cpu::MAX_HARTS] = [ecall_args::new(); cpu::MAX_HARTS];
 
-pub static mut cust_hmalloc: spin_mutex<allocator::custom_kheap_malloc, S_lock> = spin_mutex::<
-    allocator::custom_kheap_malloc,
-    S_lock,
->::new(
-    allocator::custom_kheap_malloc::new(),
-);
+pub static mut cust_hmalloc: spin_mutex<allocator::custom_kheap_malloc> =
+    spin_mutex::new(allocator::custom_kheap_malloc::new());
 
 pub static mut IRQ_BUFFER: soft_irq_buf = soft_irq_buf::new();
 
-pub static mut sem_uart: kt_semaphore = kt_semaphore::new(0);
+pub static sem_uart: kt_semaphore = kt_semaphore::new(0);
 
 #[global_allocator]
 pub static glob_alloc: allocator::kheap_alloc = allocator::kheap_alloc::new();
 
 pub static mut EXTINT_SRCS: [extint_src; plic::MAX_INTCNT] = [extint_src::new(); plic::MAX_INTCNT];
 
-pub static mut KTHREAD_POOL: task_pool = task_pool::new();
+pub static KTHREAD_POOL: spin_mutex<task_pool> = spin_mutex::new(task_pool::new());
 
 fn kinit() -> Result<usize, KError> {
-    M_UART.lock().init();
-    Mprintln!("\nHello world");
+    S_UART.lock().init();
+    Sprintln!("\nHello world");
 
-    let current_cpu = cpu::mhartid_read();
-    Mprintln!("Initializer running on CPU#{}", current_cpu);
+    let current_cpu = which_cpu();
+    Sprintln!("Initializer running on CPU#{}", current_cpu);
 
     /*
      * Setting up new zone
@@ -236,21 +188,19 @@ fn kinit() -> Result<usize, KError> {
     let kheap_begin = kmem::get_kheap_start();
     let kheap_pgcnt = kmem::get_kheap_pgcnt();
 
-    Mprintln!(
+    Sprintln!(
         "kheap begin: {:#x} with {} pages",
         kheap_begin as usize,
         kheap_pgcnt
     );
 
-    //TODO Remove this unsafe
-    unsafe {
-        ident_range_map(
-            pageroot,
-            pageroot_ptr as usize,
-            pageroot_ptr.add(page::PAGE_SIZE) as usize,
-            vm::EntryBits::ReadWrite.val(),
-        );
-    }
+    // Keep allocator metadata, page tables and future task stacks mapped in S-mode.
+    ident_range_map(
+        pageroot,
+        ptr::addr_of!(_heap_start) as usize,
+        unsafe { ptr::addr_of!(_heap_end).sub(0x100_0000) as usize },
+        vm::EntryBits::ReadWrite.val(),
+    )?;
 
     ident_range_map(
         pageroot,
@@ -326,14 +276,6 @@ fn kinit() -> Result<usize, KError> {
         vm::EntryBits::ReadWrite.val(),
     );
 
-    //CLINT
-    ident_range_map(
-        pageroot,
-        0x0200_0000,
-        0x0200_ffff,
-        vm::EntryBits::ReadWrite.val(),
-    );
-
     //PLIC
     unsafe {
         ident_range_map(
@@ -354,36 +296,36 @@ fn kinit() -> Result<usize, KError> {
     let paddr = 0x1000_0000 as usize;
     let vaddr = virt2phys(&pageroot, paddr)?.unwrap_or(0);
 
-    Mprintln!("VM Walker test: Paddr: {:#x} -> Vaddr: {:#x}", paddr, vaddr);
+    Sprintln!("VM Walker test: Paddr: {:#x} -> Vaddr: {:#x}", paddr, vaddr);
 
     // unsafe {
     //     let mut fdt_addr = ptr::NonNull::new(fdt_base as *mut u8).unwrap();
 
     //     match Fdt::from_ptr(fdt_addr) {
     //         Ok(fdt_table) => {
-    //             Mprintln!("FDT version: {}", fdt_table.version());
+    //             Sprintln!("FDT version: {}", fdt_table.version());
     //             for region in fdt_table.memory_reservation_block() {
-    //                 Mprintln!("region: {:?}", region);
+    //                 Sprintln!("region: {:?}", region);
     //             }
 
     //             for node in fdt_table.all_nodes() {
     //                 let space = " ".repeat((node.level - 1) * 4);
-    //                 Mprintln!("{}{}", space, node.name());
+    //                 Sprintln!("{}{}", space, node.name());
 
-    //                 Mprintln!("{} -compatible: ", space);
+    //                 Sprintln!("{} -compatible: ", space);
     //                 for cap in node.compatibles() {
-    //                     Mprintln!("{}     {:?}", space, cap);
+    //                     Sprintln!("{}     {:?}", space, cap);
     //                 }
 
     //                 if let Some(reg) = node.reg() {
-    //                     Mprintln!("{} - reg: ", space);
+    //                     Sprintln!("{} - reg: ", space);
     //                     for cell in reg {
-    //                         Mprintln!("{}     {:?}", space, cell);
+    //                         Sprintln!("{}     {:?}", space, cell);
     //                     }
     //                 }
 
     //                 for prop in node.propertys() {
-    //                     Mprintln!(
+    //                     Sprintln!(
     //                         "{}   Property: {} = {:?}",
     //                         space,
     //                         prop.name,
@@ -419,7 +361,7 @@ fn kinit() -> Result<usize, KError> {
             let trapstack_paddr = KERNEL_TRAP_FRAME[cpu_cnt].trap_stack as usize - 1;
             let trapstack_vaddr = virt2phys(&pageroot, trapstack_paddr)?.unwrap_or(0);
 
-            Mprintln!(
+            Sprintln!(
                 "CPU#{} TrapStack: (vaddr){:#x} -> (paddr){:#x}",
                 cpu_cnt,
                 trapstack_paddr,
@@ -429,7 +371,7 @@ fn kinit() -> Result<usize, KError> {
             let trapfram_paddr = ptr::addr_of_mut!(KERNEL_TRAP_FRAME[cpu_cnt]) as usize;
             let trapfram_vaddr = virt2phys(&pageroot, trapfram_paddr)?.unwrap_or(0);
 
-            Mprintln!(
+            Sprintln!(
                 "CPU#{} TrapFrame: (vaddr){:#x} -> (paddr){:#x}",
                 cpu_cnt,
                 trapfram_paddr,
@@ -438,36 +380,12 @@ fn kinit() -> Result<usize, KError> {
         }
     }
 
-    /*
-     * Runtime faults and external interrupts belong to S-mode. Supervisor
-     * ecalls and the non-delegatable CLINT machine timer remain M-mode
-     * firmware services.
-     */
-
     unsafe {
-        trap::delegate_traps_to_supervisor();
-        trap::enable_machine_timer(current_cpu);
-        sie::set_sext();
-        sstatus::set_sie();
-        sstatus::set_spie();
-
         EXTINT_SRCS[10].set_name(extint_name::UART0);
         EXTINT_SRCS[10].set_src_id(10);
         PLIC.set_prio(&EXTINT_SRCS[10], 5)?;
-        PLIC.set_thres(plic_ctx::CORE0_S, 0)?;
-        mstatus::set_mpp(mstatus::MPP::Supervisor);
-    }
-
-    unsafe {
-        KTHREAD_POOL.init(cpu::MAX_HARTS)?;
-    }
-    /*
-     * Unlock other cores from early spin lock
-     */
-    unsafe {
-        let early_boot: *mut u64 = ptr::addr_of_mut!(cpu_early_block);
-        asm!("fence rw, w");
-        early_boot.write_volatile(0xffff_ffff);
+        PLIC.set_thres(plic::id2plic_ctx(current_cpu), 0)?;
+        IRQ_BUFFER.init();
     }
 
     /*
@@ -477,30 +395,19 @@ fn kinit() -> Result<usize, KError> {
     cpu::satp_write(SATP_mode::Sv39, 0, pageroot_ptr as usize);
 
     kmem::set_ksatp(cpu::satp_read());
-    /*
-     * Set up arrival address of S-mode entry
-     */
-    cpu::mepc_write(eh_func_kmain as usize);
-
     cpu::flush_tlb();
 
     Ok(0)
 }
 
 fn kmain(current_cpu: usize) -> Result<(), KError> {
-    unsafe {
-        // Initialize the software queue before making the UART source visible
-        // to the S-mode PLIC context.
-        IRQ_BUFFER.init();
-    }
-    S_UART.lock().init();
     Sprintln!("CPU#{} Switched to S mode", current_cpu);
 
     unsafe {
         asm!("ebreak");
 
         Sprintln!("CPU{} Back from trap\n", current_cpu);
-        PLIC.enable(plic_ctx::CORE0_S, &EXTINT_SRCS[10])?;
+        PLIC.enable(plic::id2plic_ctx(current_cpu), &EXTINT_SRCS[10])?;
     }
 
     let k = alloc::vec![1, 2, 3, 4, 5];
@@ -519,8 +426,10 @@ fn kmain(current_cpu: usize) -> Result<(), KError> {
 
         #[cfg(not(feature = "multicore-test"))]
         {
-            KTHREAD_POOL.spawn(ktask_extint as usize, task_flag::CRITICAL, sched_cpu)?;
-            KTHREAD_POOL.join_all_ktask(sched_cpu);
+            KTHREAD_POOL
+                .lock()
+                .spawn(ktask_extint as usize, task_flag::CRITICAL, sched_cpu)?;
+            ktask_manager::run_scheduler(sched_cpu);
         }
     }
 
@@ -534,9 +443,8 @@ fn kmain(current_cpu: usize) -> Result<(), KError> {
 
 #[macro_use]
 pub mod allocator;
-pub mod clint;
+pub mod clock;
 pub mod cpu;
-pub mod ecall;
 pub mod error;
 pub mod irq;
 pub mod kmem;
@@ -552,6 +460,7 @@ mod multicore_test;
 pub mod nobsp_kfunc;
 pub mod page;
 pub mod plic;
+pub mod sbi;
 pub mod task;
 pub mod trap;
 pub mod uart;

@@ -1,4 +1,4 @@
-use crate::{Mprintln, Sprintln};
+use crate::Sprintln;
 use core::array;
 use core::mem;
 use core::ptr;
@@ -8,7 +8,6 @@ use crate::cust_hmalloc;
 use crate::kmem::{get_kheap_pgcnt, get_kheap_start, set_kheap_start};
 use crate::zone;
 use crate::zone::page_allocator;
-use crate::{M_UART, S_UART};
 
 use crate::error::{KError, KErrorType};
 use crate::new_kerror;
@@ -96,7 +95,7 @@ impl page_allocator for naive_allocator {
         zone_size: usize,
     ) -> Result<(usize, usize), KError> {
         //Pretty wild, but lets keep this since this is a **NAIVE** allocator
-        Mprintln!("naive_Allocator Initializing");
+        Sprintln!("naive_Allocator Initializing");
         if zone_size < 3 * PAGE_SIZE {
             return Err(new_kerror!(KErrorType::ENOMEM));
         }
@@ -135,7 +134,7 @@ impl page_allocator for naive_allocator {
     }
 
     fn alloc_pages(&mut self, pg_cnt: usize) -> Result<*mut u8, KError> {
-        // Mprintln!("Start allocate {} page(s)", pg_cnt);
+        // Sprintln!("Start allocate {} page(s)", pg_cnt);
         let mut alloc_addr;
         for i in 0..self.tot_page {
             match self.map_first_fit_avail(i, pg_cnt) {
@@ -197,7 +196,7 @@ impl page_allocator for naive_allocator {
      * page at a time.
      */
     fn free_pages(&mut self, addr: *mut u8) -> Result<(), KError> {
-        // Mprintln!("Start reclaiming...");
+        // Sprintln!("Start reclaiming...");
         let pfn = addr2pfn!(addr as usize);
         let refcnt = self
             .pagetree_getrefcnt(pfn)
@@ -235,19 +234,19 @@ impl naive_allocator {
         }
     }
     fn print_info(&self) {
-        Mprintln!("------------Allocator Info------------");
-        Mprintln!("Total Pages: {}", self.tot_page);
-        Mprintln!(
+        Sprintln!("------------Allocator Info------------");
+        Sprintln!("Total Pages: {}", self.tot_page);
+        Sprintln!(
             "Mapping Begin: {:#x} -- Size: {:#x}",
             self.map_begin as usize,
             self.map_size
         );
-        Mprintln!(
+        Sprintln!(
             "Memory Begin: {:#x} -- Size: {:#x}",
             self.mem_begin as usize,
             self.tot_page * 4096
         );
-        Mprintln!("------------Allocator Info End------------");
+        Sprintln!("------------Allocator Info End------------");
     }
 
     fn map_first_fit_avail(&self, map_off: usize, page_cnt: usize) -> Result<bool, KError> {
@@ -362,7 +361,7 @@ impl page_allocator for empty_allocator {
         zone_end: usize,
         zone_size: usize,
     ) -> Result<(usize, usize), KError> {
-        Mprintln!("Placeholder Allocator Initializing");
+        Sprintln!("Placeholder Allocator Initializing");
         Ok((0 as usize, 0 as usize))
     }
     fn alloc_pages(&mut self, pg_cnt: usize) -> Result<*mut u8, KError> {

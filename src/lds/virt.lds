@@ -4,13 +4,13 @@ ENTRY( _start )
 
 MEMORY
 {
-  ram   (wxa!ri) : ORIGIN = 0x80000000, LENGTH = 128M
+  ram   (wxa!ri) : ORIGIN = 0x80200000, LENGTH = 126M
 }
 
 
 SECTIONS
 {
-  . = 0x80000000;
+  . = 0x80200000;
   .text : {
     PROVIDE(_text_start = .);
     *(.text.init) *(.text .text.*)

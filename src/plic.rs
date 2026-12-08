@@ -1,11 +1,9 @@
 use core::mem::{size_of, variant_count};
 
-use crate::cpu::{get_cpu_mode, which_cpu, Mode, MAX_HARTS};
+use crate::cpu::MAX_HARTS;
 use crate::lock::spin_mutex;
-use crate::lock::{M_lock, S_lock};
 use crate::new_kerror;
 use crate::{KError, KErrorType};
-use crate::{M_UART, S_UART};
 use get_set_macro::get_set;
 use spin::Mutex;
 
@@ -73,7 +71,7 @@ pub struct plic_controller {
     pub pend_base: usize,
     pub enable_base: usize,
     pub thres_base: usize,
-    prio: [spin_mutex<u32, M_lock>; 54],
+    prio: [spin_mutex<u32>; 54],
 }
 
 impl plic_controller {
@@ -206,26 +204,11 @@ impl plic_controller {
 }
 
 pub fn id2plic_ctx(hartid: usize) -> plic_ctx {
-    let current_mode = get_cpu_mode(hartid);
-    if matches!(current_mode, Mode::Machine | Mode::Machine_IRH) {
-        match hartid {
-            0 => plic_ctx::CORE0_M,
-            1 => plic_ctx::CORE1_M,
-            2 => plic_ctx::CORE2_M,
-            3 => plic_ctx::CORE3_M,
-            _ => {
-                panic!();
-            }
-        }
-    } else {
-        match hartid {
-            0 => plic_ctx::CORE0_S,
-            1 => plic_ctx::CORE1_S,
-            2 => plic_ctx::CORE2_S,
-            3 => plic_ctx::CORE3_S,
-            _ => {
-                panic!();
-            }
-        }
+    match hartid {
+        0 => plic_ctx::CORE0_S,
+        1 => plic_ctx::CORE1_S,
+        2 => plic_ctx::CORE2_S,
+        3 => plic_ctx::CORE3_S,
+        _ => panic!("unsupported PLIC hart {hartid}"),
     }
 }

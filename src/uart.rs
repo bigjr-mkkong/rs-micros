@@ -1,4 +1,3 @@
-use crate::{M_UART, S_UART};
 use core::convert::TryInto;
 use core::fmt::{Error, Write};
 use spin::Mutex;

@@ -1,4 +1,3 @@
-use crate::{M_UART, S_UART};
 use core::fmt;
 
 #[macro_export]

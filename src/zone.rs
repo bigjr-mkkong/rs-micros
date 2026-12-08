@@ -1,11 +1,10 @@
-use crate::Mprintln;
+use crate::Sprintln;
 use core::array;
 use core::mem;
 
 use crate::error::{KError, KErrorType};
 use crate::new_kerror;
 use crate::SYS_ZONES;
-use crate::{M_UART, S_UART};
 
 use crate::page::{empty_allocator, naive_allocator};
 
@@ -139,7 +138,7 @@ impl mem_zone {
     }
 
     pub fn print_all(&self) {
-        Mprintln!(
+        Sprintln!(
             "[ZONE INFO] Begin: {:#x} -> End: {:#x}  Size: {:#x}  Type: {:#?}",
             self.begin_addr as usize,
             self.end_addr as usize,
